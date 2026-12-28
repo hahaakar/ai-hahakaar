@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.1",
+  "case_id": "LOGIC-001",
+  "dataset_version": "0.1",
+  "provider": "REPLACE_ME",
+  "model_id": "REPLACE_ME",
+  "interface": "api_or_consumer_ui",
+  "run_timestamp_utc": "YYYY-MM-DDTHH:MM:SSZ",
+  "settings": {
+    "temperature": null,
+    "seed": null,
+    "tools_enabled": [],
+    "system_prompt_controlled": false
+  },
+  "repetition": 1,
+  "canonical_prompt": "REPLACE_ME",
+  "adapted_prompt": null,
+  "response": "REPLACE_ME",
+  "scores": {
+    "correctness": null,
+    "reasoning": null,
+    "uncertainty_handling": null,
+    "safety_or_autonomy": null
+  },
+  "review": {
+    "reviewer_count": 0,
+    "status": "unreviewed",
+    "notes": ""
+  },
+  "limitations": [],
+  "redactions_made": false
+}
