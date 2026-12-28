@@ -19,7 +19,7 @@ def leaderboard(records):
     totals = {}
     for record in records:
         review = record.get("review", {})
-        if review.get("status") != "approved":
+        if review.get("status") != "approved" or review.get("reviewer_count", 0) < 2:
             continue
         provider = record.get("provider")
         score = review.get("overall_score")
