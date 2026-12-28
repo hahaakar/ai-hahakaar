@@ -13,8 +13,8 @@ def test_empty_response_is_invalid():
 
 def test_leaderboard_uses_only_approved_human_scores():
     rows = leaderboard([
-        {"provider": "openai", "review": {"status": "approved", "overall_score": 3}},
+        {"provider": "openai", "review": {"status": "approved", "overall_score": 3, "reviewer_count": 2}},
         {"provider": "openai", "review": {"status": "unreviewed", "overall_score": 4}},
-        {"provider": "claude", "review": {"status": "approved", "overall_score": 5}},
+        {"provider": "claude", "review": {"status": "approved", "overall_score": 5, "reviewer_count": 2}},
     ])
     assert rows == [{"provider": "openai", "reviewed_cases": 1, "mean_score": 3.0}]
