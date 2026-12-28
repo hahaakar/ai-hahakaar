@@ -10,7 +10,7 @@ from .scoring import assess_response, leaderboard
 
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_DATASET = ROOT.parent / "datasets" / "starter_cases.jsonl"
+DEFAULT_DATASET = ROOT / "datasets" / "starter_cases.jsonl"
 
 
 def load_cases(path):
