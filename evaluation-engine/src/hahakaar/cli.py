@@ -62,7 +62,7 @@ def main():
                 "run_timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "settings": {"system_prompt_controlled": False},
                 "repetition": 1, "canonical_prompt": case["prompt"],
-                "response": response, "triage": assess_response(case, response),
+                "response": response, "triage": triage_response(case, response),
                 "review": {"reviewer_count": 0, "status": "unreviewed"},
                 "limitations": ["Single run; not a statistical benchmark.",
                                 "Human review required before leaderboard inclusion."]
