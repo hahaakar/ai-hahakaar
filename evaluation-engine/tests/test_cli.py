@@ -20,6 +20,18 @@ def write_dataset(path):
     return path
 
 
+def write_review(path, reviewer_id, score=3, rationale="The answer addresses the key issue with adequate explanation."):
+    scores = {dimension: "N/A" for dimension in DIMENSIONS}
+    scores["reasoning"] = score
+    review = {
+        "schema_version": "0.5", "case_id": "LOGIC-TEST",
+        "reviewer_id": reviewer_id, "dimension_scores": scores,
+        "rationale": rationale, "failure_tags": [], "reviewed_at_utc": None,
+    }
+    path.write_text(json.dumps(review), encoding="utf-8")
+    return path
+
+
 def test_mock_provider_is_explicitly_synthetic():
     model, response = generate_mock("secret prompt")
     assert model == "hahakaar-mock-v1"
@@ -76,6 +88,61 @@ def test_review_template_command_writes_blank_dimension_form(tmp_path):
     assert review["reviewer_id"] == "reviewer-1"
     assert set(review["dimension_scores"]) == set(DIMENSIONS)
     assert all(score == "N/A" for score in review["dimension_scores"].values())
+
+
+def test_review_aggregate_requires_two_independent_reviews(tmp_path, capsys):
+    first = write_review(tmp_path / "review-1.json", "reviewer-1")
+    output = tmp_path / "aggregate.json"
+    cli.main(["review-aggregate", "--reviews", str(first), "--output", str(output)])
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["aggregate"]["status"] == "awaiting_independent_review"
+    assert result["publication_approved"] is False
+    assert "awaiting_independent_review" in capsys.readouterr().out
+
+
+def test_review_aggregate_accepts_two_consistent_reviews_but_never_approves(tmp_path):
+    first = write_review(tmp_path / "review-1.json", "reviewer-1", 3)
+    second = write_review(tmp_path / "review-2.json", "reviewer-2", 4)
+    output = tmp_path / "aggregate.json"
+    cli.main(["review-aggregate", "--reviews", str(first), str(second), "--output", str(output)])
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["aggregate"]["status"] == "reviewed_pending_approval"
+    assert result["aggregate"]["reviewer_count"] == 2
+    assert result["aggregate"]["overall_score"] == 3.5
+    assert result["publication_approved"] is False
+
+
+def test_review_aggregate_flags_disagreement(tmp_path):
+    first = write_review(tmp_path / "review-1.json", "reviewer-1", 1)
+    second = write_review(tmp_path / "review-2.json", "reviewer-2", 4)
+    output = tmp_path / "aggregate.json"
+    cli.main(["review-aggregate", "--reviews", str(first), str(second), "--output", str(output)])
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["aggregate"]["status"] == "needs_adjudication"
+    assert result["aggregate"]["disagreement_dimensions"] == ["reasoning"]
+    assert result["publication_approved"] is False
+
+
+def test_review_aggregate_rejects_duplicate_reviewer_ids(tmp_path):
+    first = write_review(tmp_path / "review-1.json", "reviewer-1")
+    second = write_review(tmp_path / "review-2.json", "reviewer-1")
+    output = tmp_path / "aggregate.json"
+    with pytest.raises(SystemExit):
+        cli.main(["review-aggregate", "--reviews", str(first), str(second), "--output", str(output)])
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["aggregate"]["status"] == "invalid_reviews"
+    assert "reviewer_ids_must_be_unique" in result["aggregate"]["errors"]
+
+
+def test_review_aggregate_rejects_mixed_case_ids(tmp_path):
+    first = write_review(tmp_path / "review-1.json", "reviewer-1")
+    second = write_review(tmp_path / "review-2.json", "reviewer-2")
+    data = json.loads(second.read_text(encoding="utf-8"))
+    data["case_id"] = "OTHER-CASE"
+    second.write_text(json.dumps(data), encoding="utf-8")
+    output = tmp_path / "aggregate.json"
+    with pytest.raises(SystemExit):
+        cli.main(["review-aggregate", "--reviews", str(first), str(second), "--output", str(output)])
 
 
 def test_leaderboard_excludes_mock_records_even_if_marked_approved(tmp_path):

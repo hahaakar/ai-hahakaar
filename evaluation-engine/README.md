@@ -15,9 +15,22 @@ Run one synthetic case through the CLI:
 
 Mock mode is deterministic and explicitly labelled synthetic. It verifies dataset loading, record creation, triage, and output writing only. It does not generate an AI answer, measure model behaviour, or produce benchmark evidence. Mock records are excluded from leaderboard aggregation, even if a record is manually marked approved.
 
-Generate a blank, dimension-based human review form:
+## Independent human-review workflow
 
-    hahakaar review-template --case-id LOGIC-001 --reviewer-id reviewer-1 --output results/reviews/LOGIC-001-reviewer-1.json
+Generate one blank review template per reviewer:
+
+    hahakaar review-template --case-id LOGIC-001 --reviewer-id reviewer-01 --output results/reviews/LOGIC-001-reviewer-01.json
+    hahakaar review-template --case-id LOGIC-001 --reviewer-id reviewer-02 --output results/reviews/LOGIC-001-reviewer-02.json
+
+Each reviewer must independently inspect the actual provider response and complete their own JSON file. Replace at least one applicable dimension's `N/A` with a numeric score from 0 to 4, and provide a rationale of at least 10 characters. Keep `N/A` only for dimensions that genuinely do not apply. Do not use synthetic mock output as benchmark evidence.
+
+Aggregate the completed reviews:
+
+    hahakaar review-aggregate --reviews results/reviews/LOGIC-001-reviewer-01.json results/reviews/LOGIC-001-reviewer-02.json --output results/reviews/LOGIC-001-aggregate.json
+
+The command validates review structure, score ranges, rationale, case identity, and reviewer uniqueness. One review returns `awaiting_independent_review`; duplicate reviewer IDs or invalid reviews are rejected; score differences greater than 1 on a dimension return `needs_adjudication`. Consistent reviews return `reviewed_pending_approval`.
+
+**Aggregation never approves publication.** A separate authorised human approval step is required before any provider result can enter the public leaderboard. This CLI command does not create that approval or mutate experiment records.
 
 ## Third-party provider runs
 
