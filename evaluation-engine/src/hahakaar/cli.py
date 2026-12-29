@@ -1,4 +1,4 @@
-"""Command line runner for auditable mock and provider experiments."""
+"""Command line runner for local and third-party provider experiments."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,8 @@ from .scoring import leaderboard
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATASET = ROOT / "datasets" / "starter_cases.jsonl"
+LOCAL_PROVIDERS = {"mock", "ollama"}
+BILLABLE_PROVIDERS = {"openai", "gemini", "claude"}
 
 
 def load_cases(path):
@@ -44,8 +46,8 @@ def _run(args, parser):
         if problems:
             parser.error(f"Invalid case {case.get('case_id', '<unknown>')}: {', '.join(problems)}")
 
-    # The billing gate is checked before loading credentials or making any network request.
-    if args.provider != "mock" and not args.confirm_billing:
+    # Only third-party providers require the explicit billing confirmation flag.
+    if args.provider in BILLABLE_PROVIDERS and not args.confirm_billing:
         parser.error("Provider calls may incur charges. Re-run with --confirm-billing after reviewing costs.")
 
     dataset_sha256 = hashlib.sha256(dataset_path.read_bytes()).hexdigest()
@@ -54,12 +56,13 @@ def _run(args, parser):
         if args.provider == "mock":
             model, response = generate_mock(case["prompt"], args.model)
             provider_metadata = {}
-            interface = "mock"
         else:
             model, response, provider_metadata = generate_with_metadata(
                 args.provider, case["prompt"], args.model
             )
-            interface = "api"
+        interface = "mock" if args.provider == "mock" else (
+            "local" if args.provider in LOCAL_PROVIDERS else "api"
+        )
         captured_at = datetime.now(timezone.utc).isoformat()
         record = {
             "schema_version": "0.3",
@@ -91,14 +94,13 @@ def _run(args, parser):
             "triage": triage_response(case, response),
             "review": {"reviewer_count": 0, "status": "unreviewed"},
             "limitations": [
-                "Mock output is synthetic and is not a model response." if args.provider == "mock"
-                else "Single run; not a statistical benchmark.",
+                "Mock output is synthetic and is not a model response."
+                if args.provider == "mock" else "Single run; not a statistical benchmark.",
                 "Machine triage is descriptive only; human review is required.",
-                "Mock records must not be presented as provider benchmark results."
-            ] if args.provider == "mock" else [
-                "Single run; not a statistical benchmark.",
-                "Human review required before leaderboard inclusion."
-            ],
+            ] + (["Mock records must not be presented as provider benchmark results."]
+                 if args.provider == "mock" else [
+                     "Human review required before leaderboard inclusion."
+                 ]),
         }
         append_jsonl(args.output, record)
         print(f"Saved {case['case_id']} ({model}; {interface}) -> {args.output}")
@@ -156,8 +158,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="hahakaar")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    run = commands.add_parser("run", help="Run challenge cases in mock or provider mode")
-    run.add_argument("--provider", choices=["openai", "gemini", "claude", "mock"], required=True)
+    run = commands.add_parser("run", help="Run challenge cases against a selected model provider")
+    run.add_argument("--provider", choices=["ollama", "openai", "gemini", "claude", "mock"], required=True)
     run.add_argument("--category")
     run.add_argument("--limit", type=int, default=5)
     run.add_argument("--dataset", default=str(DEFAULT_DATASET))
@@ -166,7 +168,7 @@ def main(argv=None):
     run.add_argument("--model")
     run.add_argument("--experiment-id")
     run.add_argument("--confirm-billing", action="store_true",
-                     help="Required for third-party provider API usage that may incur charges.")
+                     help="Required only for third-party provider API usage that may incur charges.")
 
     review = commands.add_parser("review-template", help="Generate a blank human-review form")
     review.add_argument("--case-id", required=True)
@@ -178,7 +180,7 @@ def main(argv=None):
         "review-aggregate", help="Validate and aggregate independent human-review JSON files"
     )
     aggregate.add_argument("--reviews", nargs="+", required=True,
-                           help="Two or more completed review JSON files")
+                           help="Two or more completed human-review JSON files")
     aggregate.add_argument("--output", required=True)
 
     board = commands.add_parser("leaderboard", help="Build a leaderboard from human-approved records")
@@ -196,7 +198,6 @@ def main(argv=None):
         records = []
         if Path(args.input).exists():
             records = [json.loads(line) for line in Path(args.input).read_text(encoding="utf-8").splitlines() if line.strip()]
-        # Mock records are excluded even if a file is manually altered to look approved.
         records = [record for record in records if not record.get("is_mock", False)
                    and record.get("interface") != "mock" and record.get("provider") != "mock"]
         result = {"notice": "Only human-approved, scored provider records are included. Mock records are excluded.",

@@ -192,3 +192,32 @@ def test_provider_run_captures_hashes_and_allowlisted_metadata(tmp_path, monkeyp
     assert record["capture"]["response_metadata"]["usage"]["completion_tokens"] == 9
     assert record["review"]["status"] == "unreviewed"
     assert record["is_mock"] is False
+
+
+
+def test_ollama_run_is_local_and_does_not_require_billing_confirmation(tmp_path, monkeypatch):
+    dataset = write_dataset(tmp_path / "cases.jsonl")
+    output = tmp_path / "ollama-results.jsonl"
+    response = "The colour cannot be determined."
+
+    def fake_provider(provider, prompt, model):
+        assert provider == "ollama"
+        assert model == "llama3.2:1b"
+        assert prompt == CASE["prompt"]
+        return model, response, {"done": True, "eval_count": 8}
+
+    monkeypatch.setattr(cli, "generate_with_metadata", fake_provider)
+    cli.main([
+        "run", "--provider", "ollama", "--model", "llama3.2:1b",
+        "--dataset", str(dataset), "--dataset-version", "ollama-test-v1",
+        "--output", str(output),
+    ])
+
+    record = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
+    assert record["provider"] == "ollama"
+    assert record["model_id"] == "llama3.2:1b"
+    assert record["interface"] == "local"
+    assert record["is_mock"] is False
+    assert record["response"] == response
+    assert record["capture"]["response_metadata"]["eval_count"] == 8
+    assert record["review"]["status"] == "unreviewed"

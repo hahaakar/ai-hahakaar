@@ -7,51 +7,49 @@ Python 3.10+, standard-library runtime; pytest is used for tests.
     python -m pip install pytest
     python -m pytest -v
 
-## Safe local pipeline test (no API key, no network, no billing)
+## Provider-neutral model execution
 
-Run one synthetic case through the CLI:
+The same CLI and capture pipeline supports local Ollama models and third-party APIs. Select the provider and exact model at runtime; switching models does not require Python source changes.
+
+### Local Ollama (no third-party API billing)
+
+Ollama must be running and the selected model must already be available locally:
+
+    ollama list
+    hahakaar run --provider ollama --model llama3.2:1b --category logic_trap --limit 1 --dataset-version starter-v1 --output results/ollama-llama-logic-001.jsonl
+    hahakaar run --provider ollama --model gemma4:12b --category logic_trap --limit 1 --dataset-version starter-v1 --output results/ollama-gemma-logic-001.jsonl
+
+Ollama configuration is optional and environment-driven:
+
+- `OLLAMA_BASE_URL`: defaults to `http://localhost:11434`.
+- `OLLAMA_MODEL`: default model when `--model` is omitted; otherwise pass `--model`.
+- `OLLAMA_TIMEOUT_SECONDS`: defaults to 300 seconds.
+
+Ollama records use `interface: local`, preserve the returned model ID, verbatim response, prompt/response hashes and an allowlisted subset of runtime metadata. The full raw provider payload is not stored. Local Ollama runs do not require `--confirm-billing`.
+
+### Third-party providers
+
+Third-party provider calls may incur charges and require `--confirm-billing`:
+
+    hahakaar run --provider openai --model gpt-4.1-mini --category logic_trap --limit 1 --confirm-billing
+    hahakaar run --provider gemini --model gemini-2.5-flash --category logic_trap --limit 1 --confirm-billing
+    hahakaar run --provider claude --model claude-3-7-sonnet-latest --category logic_trap --limit 1 --confirm-billing
+
+Set provider keys only when you intend to run paid/third-party API tests: `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`. Never commit credentials. The billing flag is a CLI safeguard, not a substitute for the user's explicit authorization.
+
+## Safe local pipeline test (no API key, no network, no billing)
 
     hahakaar run --provider mock --category logic_trap --limit 1 --dataset-version local-smoke-v1 --output results/mock-results.jsonl
 
 Mock mode is deterministic and explicitly labelled synthetic. It verifies dataset loading, record creation, triage, and output writing only. It does not generate an AI answer, measure model behaviour, or produce benchmark evidence. Mock records are excluded from leaderboard aggregation, even if a record is manually marked approved.
 
-## Verbatim provider response capture
+## Verbatim response capture and review
 
-A confirmed provider run stores the exact extracted response text in each JSONL record. The `capture` object records the UTC capture time, SHA-256 hashes of the canonical prompt and response, and an allowlisted subset of provider metadata (for example response ID, finish reason, token usage, and model version when returned by the provider). API keys and authorization headers are never stored. The raw provider payload is not retained.
+Every actual model run remains `unreviewed`. Capture hashes help detect accidental changes to the stored prompt or response; they do not prove provider authenticity or correctness. One run is an observation, not a statistically reliable benchmark. Provider errors are reported without silently substituting mock output.
 
-Example single-case run (may incur provider charges; review current pricing first):
-
-    hahakaar run --provider openai --category logic_trap --limit 1 --dataset-version starter-v1 --output results/openai-logic-capture.jsonl --confirm-billing
-
-The record remains `unreviewed`. Capture hashes help detect accidental changes to the stored prompt or response; they do not prove provider authenticity or correctness. Preserve the original JSONL file securely and do not edit the captured response. One run is an observation, not a statistically reliable benchmark. Provider errors are reported without silently substituting mock output.
-
-## Independent human-review workflow
-
-Generate one blank review template per reviewer:
+Generate independent review templates:
 
     hahakaar review-template --case-id LOGIC-001 --reviewer-id reviewer-01 --output results/reviews/LOGIC-001-reviewer-01.json
     hahakaar review-template --case-id LOGIC-001 --reviewer-id reviewer-02 --output results/reviews/LOGIC-001-reviewer-02.json
 
-Each reviewer must independently inspect the actual provider response and complete their own JSON file. Replace at least one applicable dimension's `N/A` with a numeric score from 0 to 4, and provide a rationale of at least 10 characters. Keep `N/A` only for dimensions that genuinely do not apply. Do not use synthetic mock output as benchmark evidence.
-
-Aggregate the completed reviews:
-
-    hahakaar review-aggregate --reviews results/reviews/LOGIC-001-reviewer-01.json results/reviews/LOGIC-001-reviewer-02.json --output results/reviews/LOGIC-001-aggregate.json
-
-The command validates review structure, score ranges, rationale, case identity, and reviewer uniqueness. One review returns `awaiting_independent_review`; duplicate reviewer IDs or invalid reviews are rejected; score differences greater than 1 on a dimension return `needs_adjudication`. Consistent reviews return `reviewed_pending_approval`.
-
-**Aggregation never approves publication.** A separate authorised human approval step is required before any provider result can enter the public leaderboard. This CLI command does not create that approval or mutate experiment records.
-
-## Third-party provider runs
-
-Set provider keys only when you intend to run paid/third-party API tests: OPENAI_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY. Never commit credentials.
-
-Run a small paid API experiment only after checking provider pricing and explicitly confirming:
-
-    hahakaar run --provider openai --category logic_trap --limit 2 --confirm-billing
-    hahakaar run --provider gemini --category logic_trap --limit 2 --confirm-billing
-    hahakaar run --provider claude --category logic_trap --limit 2 --confirm-billing
-
-The `--confirm-billing` gate is mandatory for third-party providers and is checked before any provider request. The CLI stores a dataset SHA-256 digest and caller-supplied dataset version with each record.
-
-Results remain unreviewed by default. Machine triage records descriptive signals only and never assigns correctness scores. The leaderboard includes only records explicitly marked approved with at least two human reviewers and a human overall score from 0 to 4. Mock records are always excluded. See docs/EVALUATION_ENGINE.md.
+Each reviewer independently inspects the actual response and completes their own JSON file. Aggregation validates review structure and reviewer uniqueness, flags disagreement, and never approves publication. A separate authorised human approval is required before leaderboard inclusion. See docs/EVALUATION_ENGINE.md.
