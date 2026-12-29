@@ -15,6 +15,16 @@ Run one synthetic case through the CLI:
 
 Mock mode is deterministic and explicitly labelled synthetic. It verifies dataset loading, record creation, triage, and output writing only. It does not generate an AI answer, measure model behaviour, or produce benchmark evidence. Mock records are excluded from leaderboard aggregation, even if a record is manually marked approved.
 
+## Verbatim provider response capture
+
+A confirmed provider run stores the exact extracted response text in each JSONL record. The `capture` object records the UTC capture time, SHA-256 hashes of the canonical prompt and response, and an allowlisted subset of provider metadata (for example response ID, finish reason, token usage, and model version when returned by the provider). API keys and authorization headers are never stored. The raw provider payload is not retained.
+
+Example single-case run (may incur provider charges; review current pricing first):
+
+    hahakaar run --provider openai --category logic_trap --limit 1 --dataset-version starter-v1 --output results/openai-logic-capture.jsonl --confirm-billing
+
+The record remains `unreviewed`. Capture hashes help detect accidental changes to the stored prompt or response; they do not prove provider authenticity or correctness. Preserve the original JSONL file securely and do not edit the captured response. One run is an observation, not a statistically reliable benchmark. Provider errors are reported without silently substituting mock output.
+
 ## Independent human-review workflow
 
 Generate one blank review template per reviewer:

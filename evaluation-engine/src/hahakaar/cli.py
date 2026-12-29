@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .evaluation import aggregate_reviews, make_review_template, triage_response, validate_case
-from .providers import generate, generate_mock
+from .providers import generate_mock, generate_with_metadata
 from .scoring import leaderboard
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -53,10 +53,14 @@ def _run(args, parser):
     for case in cases:
         if args.provider == "mock":
             model, response = generate_mock(case["prompt"], args.model)
+            provider_metadata = {}
             interface = "mock"
         else:
-            model, response = generate(args.provider, case["prompt"], args.model)
+            model, response, provider_metadata = generate_with_metadata(
+                args.provider, case["prompt"], args.model
+            )
             interface = "api"
+        captured_at = datetime.now(timezone.utc).isoformat()
         record = {
             "schema_version": "0.3",
             "experiment_id": experiment_id,
@@ -67,8 +71,20 @@ def _run(args, parser):
             "model_id": model,
             "interface": interface,
             "is_mock": args.provider == "mock",
-            "run_timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "settings": {"system_prompt_controlled": False},
+            "run_timestamp_utc": captured_at,
+            "capture": {
+                "captured_at_utc": captured_at,
+                "prompt_sha256": hashlib.sha256(case["prompt"].encode("utf-8")).hexdigest(),
+                "response_sha256": hashlib.sha256(response.encode("utf-8")).hexdigest(),
+                "response_metadata": provider_metadata,
+                "response_text_is_verbatim": True,
+                "raw_provider_payload_stored": False,
+            },
+            "settings": {
+                "system_prompt_controlled": False,
+                "temperature": None,
+                "max_output_tokens": 1200 if args.provider == "claude" else None,
+            },
             "repetition": 1,
             "canonical_prompt": case["prompt"],
             "response": response,
