@@ -1,4 +1,4 @@
-"""Minimal provider adapters with auditable response metadata."""
+"""Provider adapters with a common, auditable response contract."""
 import json
 import os
 import urllib.error
@@ -20,7 +20,7 @@ def generate_mock(prompt, model=None):
     )
 
 
-def _post(url, headers, payload):
+def _post(url, headers, payload, timeout=90):
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -28,13 +28,15 @@ def _post(url, headers, payload):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:1500]
         raise ProviderError(f"Provider returned HTTP {exc.code}: {detail}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise ProviderError(f"Provider request failed: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ProviderError("Provider returned an invalid JSON response.") from exc
     return body
 
 
@@ -66,13 +68,61 @@ def _claude_metadata(data):
     }
 
 
-def generate_with_metadata(provider, prompt, model=None):
-    """Call a provider and return (model, exact text, allowlisted response metadata).
+def _ollama_metadata(data):
+    """Allowlist useful Ollama runtime metadata; never persist the full payload."""
+    return {
+        "returned_model": data.get("model"),
+        "created_at": data.get("created_at"),
+        "done": data.get("done"),
+        "done_reason": data.get("done_reason"),
+        "total_duration": data.get("total_duration"),
+        "load_duration": data.get("load_duration"),
+        "prompt_eval_count": data.get("prompt_eval_count"),
+        "prompt_eval_duration": data.get("prompt_eval_duration"),
+        "eval_count": data.get("eval_count"),
+        "eval_duration": data.get("eval_duration"),
+    }
 
-    API credentials are read only from environment variables and are never returned
-    or persisted in capture metadata.
+
+def generate_with_metadata(provider, prompt, model=None):
+    """Return (resolved model ID, verbatim response text, allowlisted metadata).
+
+    Cloud credentials are read only from environment variables. Ollama is local by
+    default and supports OLLAMA_BASE_URL, OLLAMA_MODEL and OLLAMA_TIMEOUT_SECONDS.
     """
     provider = provider.lower()
+
+    if provider == "ollama":
+        model = model or os.getenv("OLLAMA_MODEL")
+        if not model:
+            raise ProviderError(
+                "Select an Ollama model with --model or set OLLAMA_MODEL."
+            )
+        base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+        try:
+            timeout = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300"))
+        except ValueError as exc:
+            raise ProviderError("OLLAMA_TIMEOUT_SECONDS must be a number.") from exc
+        if timeout <= 0:
+            raise ProviderError("OLLAMA_TIMEOUT_SECONDS must be greater than zero.")
+        data = _post(
+            f"{base_url}/api/chat",
+            {},
+            {
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+            },
+            timeout=timeout,
+        )
+        try:
+            response = data["message"]["content"]
+        except (KeyError, TypeError) as exc:
+            raise ProviderError("Ollama response did not contain message content.") from exc
+        if not isinstance(response, str):
+            raise ProviderError("Ollama returned non-text message content.")
+        return data.get("model", model), response, _ollama_metadata(data)
+
     if provider == "openai":
         key = os.getenv("OPENAI_API_KEY")
         model = model or os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
@@ -120,7 +170,9 @@ def generate_with_metadata(provider, prompt, model=None):
         response = "".join(part.get("text", "") for part in data.get("content", []))
         return model, response, _claude_metadata(data)
 
-    raise ProviderError("Provider must be one of: openai, gemini, claude.")
+    raise ProviderError(
+        "Provider must be one of: ollama, openai, gemini, claude, mock."
+    )
 
 
 def generate(provider, prompt, model=None):
