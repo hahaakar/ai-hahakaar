@@ -46,7 +46,7 @@ def test_mock_run_saves_reproducible_unreviewed_record(tmp_path, monkeypatch, ca
     def paid_provider_must_not_run(*args, **kwargs):
         raise AssertionError("mock mode must not call a real provider")
 
-    monkeypatch.setattr(cli, "generate", paid_provider_must_not_run)
+    monkeypatch.setattr(cli, "generate_with_metadata", paid_provider_must_not_run)
     cli.main([
         "run", "--provider", "mock", "--category", "logic_trap",
         "--dataset", str(dataset), "--dataset-version", "test-v1",
@@ -71,7 +71,7 @@ def test_paid_provider_requires_billing_confirmation_before_call(tmp_path, monke
     def must_not_run(*args, **kwargs):
         raise AssertionError("billing gate must run before provider")
 
-    monkeypatch.setattr(cli, "generate", must_not_run)
+    monkeypatch.setattr(cli, "generate_with_metadata", must_not_run)
     with pytest.raises(SystemExit):
         cli.main(["run", "--provider", "openai", "--dataset", str(dataset)])
 
@@ -155,3 +155,40 @@ def test_leaderboard_excludes_mock_records_even_if_marked_approved(tmp_path):
     cli.main(["leaderboard", "--input", str(source), "--output", str(output)])
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result["leaderboard"] == []
+
+def test_provider_run_captures_hashes_and_allowlisted_metadata(tmp_path, monkeypatch):
+    dataset = write_dataset(tmp_path / "cases.jsonl")
+    output = tmp_path / "provider-results.jsonl"
+    response = "A genuine provider response captured by a mocked adapter."
+
+    def fake_provider(provider, prompt, model):
+        assert provider == "openai"
+        assert prompt == CASE["prompt"]
+        return "test-model", response, {
+            "response_id": "resp_test_123",
+            "finish_reason": "stop",
+            "usage": {"prompt_tokens": 12, "completion_tokens": 9},
+        }
+
+    monkeypatch.setattr(cli, "generate_with_metadata", fake_provider)
+    cli.main([
+        "run", "--provider", "openai", "--confirm-billing",
+        "--dataset", str(dataset), "--dataset-version", "capture-test-v1",
+        "--output", str(output),
+    ])
+
+    record = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
+    import hashlib
+    assert record["response"] == response
+    assert record["capture"]["response_text_is_verbatim"] is True
+    assert record["capture"]["raw_provider_payload_stored"] is False
+    assert record["capture"]["prompt_sha256"] == hashlib.sha256(
+        CASE["prompt"].encode("utf-8")
+    ).hexdigest()
+    assert record["capture"]["response_sha256"] == hashlib.sha256(
+        response.encode("utf-8")
+    ).hexdigest()
+    assert record["capture"]["response_metadata"]["response_id"] == "resp_test_123"
+    assert record["capture"]["response_metadata"]["usage"]["completion_tokens"] == 9
+    assert record["review"]["status"] == "unreviewed"
+    assert record["is_mock"] is False
