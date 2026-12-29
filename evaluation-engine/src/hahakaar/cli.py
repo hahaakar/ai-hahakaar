@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .evaluation import make_review_template, triage_response, validate_case
+from .evaluation import aggregate_reviews, make_review_template, triage_response, validate_case
 from .providers import generate, generate_mock
 from .scoring import leaderboard
 
@@ -106,6 +106,36 @@ def _review_template(args, parser):
     print(f"Wrote blank human-review template -> {output}")
 
 
+def _review_aggregate(args, parser):
+    reviews = []
+    for review_path in args.reviews:
+        try:
+            review = json.loads(Path(review_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            parser.error(f"Cannot read review {review_path}: {exc}")
+        if not isinstance(review, dict):
+            parser.error(f"Review must be a JSON object: {review_path}")
+        reviews.append(review)
+
+    case_ids = {review.get("case_id") for review in reviews}
+    if len(case_ids) != 1 or None in case_ids or "" in case_ids:
+        parser.error("All review files must contain the same non-empty case_id.")
+    result = aggregate_reviews(reviews)
+    output_record = {
+        "schema_version": "0.5",
+        "case_id": next(iter(case_ids)),
+        "aggregate": result,
+        "publication_approved": False,
+        "notice": "Aggregation never approves publication. A separate authorised human approval is required.",
+    }
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(output_record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Review aggregation status: {result['status']} -> {output}")
+    if result["status"] == "invalid_reviews":
+        parser.exit(2, "Review aggregation failed validation; see output report.\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="hahakaar")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -128,6 +158,13 @@ def main(argv=None):
     review.add_argument("--dataset", default=str(DEFAULT_DATASET))
     review.add_argument("--output", required=True)
 
+    aggregate = commands.add_parser(
+        "review-aggregate", help="Validate and aggregate independent human-review JSON files"
+    )
+    aggregate.add_argument("--reviews", nargs="+", required=True,
+                           help="Two or more completed review JSON files")
+    aggregate.add_argument("--output", required=True)
+
     board = commands.add_parser("leaderboard", help="Build a leaderboard from human-approved records")
     board.add_argument("--input", default="results/experiment-results.jsonl")
     board.add_argument("--output", default="results/leaderboard.json")
@@ -137,6 +174,8 @@ def main(argv=None):
         _run(args, parser)
     elif args.command == "review-template":
         _review_template(args, parser)
+    elif args.command == "review-aggregate":
+        _review_aggregate(args, parser)
     else:
         records = []
         if Path(args.input).exists():
