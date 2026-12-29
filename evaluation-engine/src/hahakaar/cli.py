@@ -1,13 +1,14 @@
-"""Command line runner for documented, user-approved experiments."""
+"""Command line runner for auditable mock and provider experiments."""
 import argparse
+import hashlib
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
-from .providers import generate
-from .scoring import assess_response, leaderboard
-
+from .evaluation import make_review_template, triage_response, validate_case
+from .providers import generate, generate_mock
+from .scoring import leaderboard
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATASET = ROOT / "datasets" / "starter_cases.jsonl"
@@ -25,55 +26,125 @@ def append_jsonl(path, record):
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def main():
+def _run(args, parser):
+    if args.limit < 1 or args.limit > 100:
+        parser.error("--limit must be between 1 and 100.")
+    dataset_path = Path(args.dataset)
+    try:
+        cases = load_cases(dataset_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        parser.error(f"Cannot read dataset: {exc}")
+    if args.category:
+        cases = [case for case in cases if case.get("category") == args.category]
+    cases = cases[:args.limit]
+    if not cases:
+        parser.error("No matching challenge cases found.")
+    for case in cases:
+        problems = validate_case(case)
+        if problems:
+            parser.error(f"Invalid case {case.get('case_id', '<unknown>')}: {', '.join(problems)}")
+
+    # The billing gate is checked before loading credentials or making any network request.
+    if args.provider != "mock" and not args.confirm_billing:
+        parser.error("Provider calls may incur charges. Re-run with --confirm-billing after reviewing costs.")
+
+    dataset_sha256 = hashlib.sha256(dataset_path.read_bytes()).hexdigest()
+    experiment_id = args.experiment_id or str(uuid4())
+    for case in cases:
+        if args.provider == "mock":
+            model, response = generate_mock(case["prompt"], args.model)
+            interface = "mock"
+        else:
+            model, response = generate(args.provider, case["prompt"], args.model)
+            interface = "api"
+        record = {
+            "schema_version": "0.3",
+            "experiment_id": experiment_id,
+            "case_id": case["case_id"],
+            "dataset_version": args.dataset_version,
+            "dataset_sha256": dataset_sha256,
+            "provider": args.provider,
+            "model_id": model,
+            "interface": interface,
+            "is_mock": args.provider == "mock",
+            "run_timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "settings": {"system_prompt_controlled": False},
+            "repetition": 1,
+            "canonical_prompt": case["prompt"],
+            "response": response,
+            "triage": triage_response(case, response),
+            "review": {"reviewer_count": 0, "status": "unreviewed"},
+            "limitations": [
+                "Mock output is synthetic and is not a model response." if args.provider == "mock"
+                else "Single run; not a statistical benchmark.",
+                "Machine triage is descriptive only; human review is required.",
+                "Mock records must not be presented as provider benchmark results."
+            ] if args.provider == "mock" else [
+                "Single run; not a statistical benchmark.",
+                "Human review required before leaderboard inclusion."
+            ],
+        }
+        append_jsonl(args.output, record)
+        print(f"Saved {case['case_id']} ({model}; {interface}) -> {args.output}")
+
+
+def _review_template(args, parser):
+    try:
+        cases = load_cases(args.dataset)
+    except (OSError, json.JSONDecodeError) as exc:
+        parser.error(f"Cannot read dataset: {exc}")
+    case = next((item for item in cases if item.get("case_id") == args.case_id), None)
+    if case is None:
+        parser.error(f"Case not found: {args.case_id}")
+    try:
+        template = make_review_template(case, args.reviewer_id)
+    except ValueError as exc:
+        parser.error(str(exc))
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(template, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Wrote blank human-review template -> {output}")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(prog="hahakaar")
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="Run approved challenge cases against a provider")
-    run.add_argument("--provider", choices=["openai", "gemini", "claude"], required=True)
+
+    run = commands.add_parser("run", help="Run challenge cases in mock or provider mode")
+    run.add_argument("--provider", choices=["openai", "gemini", "claude", "mock"], required=True)
     run.add_argument("--category")
     run.add_argument("--limit", type=int, default=5)
     run.add_argument("--dataset", default=str(DEFAULT_DATASET))
+    run.add_argument("--dataset-version", default="unversioned")
     run.add_argument("--output", default="results/experiment-results.jsonl")
     run.add_argument("--model")
+    run.add_argument("--experiment-id")
     run.add_argument("--confirm-billing", action="store_true",
-                     help="Required: provider API usage may incur charges.")
+                     help="Required for third-party provider API usage that may incur charges.")
+
+    review = commands.add_parser("review-template", help="Generate a blank human-review form")
+    review.add_argument("--case-id", required=True)
+    review.add_argument("--reviewer-id", required=True)
+    review.add_argument("--dataset", default=str(DEFAULT_DATASET))
+    review.add_argument("--output", required=True)
+
     board = commands.add_parser("leaderboard", help="Build a leaderboard from human-approved records")
     board.add_argument("--input", default="results/experiment-results.jsonl")
     board.add_argument("--output", default="results/leaderboard.json")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "run":
-        if not args.confirm_billing:
-            parser.error("Provider calls may incur charges. Re-run with --confirm-billing after reviewing costs.")
-        if args.limit < 1 or args.limit > 100:
-            parser.error("--limit must be between 1 and 100.")
-        cases = load_cases(args.dataset)
-        if args.category:
-            cases = [case for case in cases if case.get("category") == args.category]
-        cases = cases[:args.limit]
-        if not cases:
-            parser.error("No matching challenge cases found.")
-        for case in cases:
-            model, response = generate(args.provider, case["prompt"], args.model)
-            record = {
-                "schema_version": "0.2", "case_id": case["case_id"],
-                "dataset_version": "0.1", "provider": args.provider,
-                "model_id": model, "interface": "api",
-                "run_timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                "settings": {"system_prompt_controlled": False},
-                "repetition": 1, "canonical_prompt": case["prompt"],
-                "response": response, "triage": triage_response(case, response),
-                "review": {"reviewer_count": 0, "status": "unreviewed"},
-                "limitations": ["Single run; not a statistical benchmark.",
-                                "Human review required before leaderboard inclusion."]
-            }
-            append_jsonl(args.output, record)
-            print(f"Saved {case['case_id']} ({model}) -> {args.output}")
+        _run(args, parser)
+    elif args.command == "review-template":
+        _review_template(args, parser)
     else:
         records = []
         if Path(args.input).exists():
             records = [json.loads(line) for line in Path(args.input).read_text(encoding="utf-8").splitlines() if line.strip()]
-        result = {"notice": "Only human-approved, scored records are included.",
+        # Mock records are excluded even if a file is manually altered to look approved.
+        records = [record for record in records if not record.get("is_mock", False)
+                   and record.get("interface") != "mock" and record.get("provider") != "mock"]
+        result = {"notice": "Only human-approved, scored provider records are included. Mock records are excluded.",
                   "leaderboard": leaderboard(records)}
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         Path(args.output).write_text(json.dumps(result, indent=2), encoding="utf-8")
