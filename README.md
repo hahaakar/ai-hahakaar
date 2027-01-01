@@ -1,4 +1,6 @@
 # AI HAHAAKAR
+**Don't trust the answer. Challenge the intelligence.**
+
 **Can AI Survive Human Intelligence?**
 
 AI HAHAAKAR is an independent, open-source AI evaluation challenge under **HUMAN FIRST — Humanity Before Artificial Intelligence**.
